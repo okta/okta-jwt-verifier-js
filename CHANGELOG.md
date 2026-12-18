@@ -1,3 +1,23 @@
+# 5.0.0
+
+### Breaking
+
+- Requires Node.js `>=22.12`
+- ESM-only. CommonJS consumers can `require()` the package (Node.js `require(esm)`); the class is the `default` export
+- Replaces `njwt` with `@okta/auth-foundation` (WebCrypto signature verification). `verifyAccessToken` and `verifyIdToken` resolve with an `@okta/auth-foundation` `JWT`. `jwks-rsa` is upgraded to `^4.1.0` and still fetches, caches and rate limits keys
+- Removes `requestAgent` (and the previously deprecated `requestAgentOptions`). Use `dispatcher` or `fetchImpl`. Passing either throws
+- Moves `cacheMaxAge` and `jwksRequestsPerMinute` to `jwksCacheOptions.maxAge` and `jwksCacheOptions.requestsPerMinute`. Passing the old options throws
+- `verifyIdToken` validates with `@okta/auth-foundation`'s `DefaultIDTokenValidator` (replaceable via `OktaJwtVerifier.IDTokenValidator`). The nonce is only checked when `expectedNonce` is passed
+
+### Features
+
+- exports `Platform` (from `@okta/auth-foundation`); `exp` and `nbf` checks use `Platform.TimeCoordinator`, so `clockSkew` and `clockTolerance` apply
+- adds `fetchImpl` and `dispatcher` (undici, optional peer dependency) options, used for JWKS requests
+- adds `jwksCacheOptions`, including `maxAgeFallback` and `onStaleFallback` to serve a stale key while the JWKS endpoint is unavailable
+- source converted to TypeScript
+
+See UPGRADING.md.
+
 # 4.0.2
 
 - [#58](https://github.com/okta/okta-jwt-verifier-js/pull/56) - fix(deps): bump `jwks-rsa` to `^3.2.0` to consume patched `jose`

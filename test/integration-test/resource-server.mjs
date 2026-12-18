@@ -10,9 +10,9 @@
  * See the License for the specific language governing permissions and limitations under the License.
  */
 
-const express = require('express');
-const OktaJwtVerifier = require('../../lib');
-var cors = require('cors');
+import express from 'express';
+import cors from 'cors';
+import OktaJwtVerifier from '../../dist/esm/index.js';
 
 const MOCK_ISSUER='http://localhost:9090/oauth2/default';
 const MOCK_CLIENT_ID='OOICU812';

@@ -11,11 +11,12 @@ Using Express?  Our [Express Resource Server Example](https://github.com/okta/sa
 
 ## Release Status
 
-:heavy_check_mark: The current stable major version series is: `4.x`
+:heavy_check_mark: The current stable major version series is: `5.x`
 
 | Version   | Status                           |
 | -------   | -------------------------------- |
-| `4.x`     | :heavy_check_mark: Stable        |
+| `5.x`     | :heavy_check_mark: Stable        |
+| `4.x`     | :warning: Maintenance            |
 | `3.x`     | :warning: Retiring on 2025-01-31 |
 | `2.x`     | :x: Retired                      |
 | `1.x`     | :x: Retired                      |
@@ -36,7 +37,7 @@ For any access token to be valid, the following are asserted:
 * Access token is not expired (requires local system time to be in sync with Okta, checks the `exp` claim of the access token).
 * The `aud` claim matches any expected `aud` claim passed to `verifyAccessToken()`.
 * The `iss` claim matches the issuer the verifier is constructed with.
-* Any custom claim assertions that have been configured.
+* Any custom claim validations that have been configured (see [Custom Claim Validation](#custom-claim-validation)).
 
 To learn more about verification cases and Okta's tokens please read [Validate Access Tokens](https://developer.okta.com/docs/guides/validate-access-tokens/go/overview/). 
 
@@ -56,6 +57,16 @@ For any ID token to be valid, the following are asserted:
 
 To learn more about verification cases and Okta's tokens please read [Validate ID Tokens](https://developer.okta.com/docs/guides/validate-id-tokens/overview/). 
 
+## Requirements
+
+Node.js `>=22.12`. This library uses the global `fetch` and WebCrypto; it is not intended for browsers.
+
+The package is ESM-only. CommonJS code can still load it with `require()`, which Node.js supports for ES modules from 22.12. The class is the `default` export:
+
+```javascript
+const { default: OktaJwtVerifier, Platform } = require('@okta/jwt-verifier');
+```
+
 ## Upgrading
 
 For information on how to upgrade between versions of the library, see UPGRADING.md
@@ -69,7 +80,7 @@ npm install --save @okta/jwt-verifier
 Create a verifier instance, bound to the issuer (authorization server URL):
 
 ```javascript
-const OktaJwtVerifier = require('@okta/jwt-verifier');
+import OktaJwtVerifier from '@okta/jwt-verifier';
 
 const oktaJwtVerifier = new OktaJwtVerifier({
   issuer: 'https://{yourOktaDomain}/oauth2/default' // required
@@ -115,65 +126,32 @@ oktaJwtVerifier.verifyIdToken(idTokenString, expectedClientId, expectedNonce)
 });
 ```
 
-The expected client ID passed to `verifyIdToken()` is required. Expected nonce value is optional and required if the claim is present in the token body.
+The expected client ID passed to `verifyIdToken()` is required. Pass the `expectedNonce` if you sent a `nonce` in the authorization request: the nonce is only checked when you pass one.
 
-#### Example return values of `verifyIdToken` and `verifyAccessToken`:
+> :warning: **ID tokens are not access tokens.** They are intended for the client application that initiated authentication, and must not be used to authorize requests to a resource server. If you are protecting an API, use `verifyAccessToken()`.
 
-```javascript
-{
-  header: {
-    typ: 'JWT',
-    alg: 'RS256',
-    kid: 'keyId'
-  },
-  claims: {
-    sub: 'sub',
-    name: 'name',
-    email: 'email',
-    ver: 1,
-    iss: 'https://foobar.org/oauth2/default',
-    aud: 'aud',
-    iat: 1657621175,
-    exp: 1657624775,
-    jti: 'jti',
-    amr: [ 'pwd' ],
-    idp: 'idp',
-    nonce: 'nonce',
-    preferred_username: 'username@foobar.org',
-    auth_time: 1657621173,
-    at_hash: 'at_hash'
-  },
-  toString: () => 'base64-encoded token',
-  isExpired: () => Boolean,
-  isNotBefore: () => Boolean,
-```
+ID tokens are validated with `@okta/auth-foundation`'s `DefaultIDTokenValidator` (issuer, audience, HTTPS issuer, expiration, `iat` within a 5 minute window, nonce). To customize it, replace `OktaJwtVerifier.IDTokenValidator` with your own validator.
+
+### Example return value of `verifyAccessToken` and `verifyIdToken`
+
+The resolved value is an [`@okta/auth-foundation`](https://github.com/okta/okta-client-javascript) `JWT`, also exported from this package:
 
 ```javascript
-{
-  userMessage: 'Jwt is expired',
-  jwtString: 'base64-encoded token',
-  parsedHeader: JwtHeader {
-    typ: 'JWT',
-    alg: 'RS256',
-    kid: 'keyId'
-  },
-  parsedBody:
-    ver: 1,
-    jti: 'jti',
-    iss: 'iss',
-    aud: 'api://default',
-    iat: 1657621175,
-    exp: 1657621475,
-    cid: 'cid',
-    uid: 'uid',
-    scp: [ 'openid', 'email', 'profile' ],
-    auth_time: 1657621173,
-    sub: 'userame@foobar.org'
-  },
-  innerError: undefined
-}
+jwt.header  // { typ: 'JWT', alg: 'RS256', kid: 'keyId' }
+jwt.claims  // {
+            //   ver: 1,
+            //   jti: 'jti',
+            //   iss: 'https://foobar.org/oauth2/default',
+            //   aud: 'api://default',
+            //   iat: 1657621175,
+            //   exp: 1657624775,
+            //   cid: 'cid',
+            //   uid: 'uid',
+            //   scp: [ 'openid', 'email', 'profile' ],
+            //   sub: 'username@foobar.org'
+            // }
+jwt.rawValue  // 'base64-encoded token' (also jwt.toString())
 ```
-
 
 ## Custom Claims Assertions
 
@@ -223,6 +201,24 @@ The values you want to assert are always represented as an array (the right side
 
 NOTE: Currently, `.includes` is the only supported claim operator.
 
+## Clock skew and tolerance
+
+All time checks (`exp`, `nbf`) use `Platform.TimeCoordinator` from `@okta/auth-foundation`, which this package re-exports as `Platform`. By default the system clock is used with no tolerance. Both settings are process-wide:
+
+```javascript
+import { Platform } from '@okta/jwt-verifier';
+
+// accept a token for up to 60 seconds past its `exp`, and an `nbf` up to 60 seconds in the future
+Platform.TimeCoordinator.clockTolerance = 60;
+
+// the local clock is known to be 5 seconds behind
+Platform.TimeCoordinator.clockSkew = 5;
+```
+
+To replace the clock entirely (for example in tests), use `Platform.configure({ TimeCoordinator: myCoordinator })`.
+
+NOTE: `Platform` is the same object that `@okta/auth-foundation` exports, so it is shared with any other code in your process that uses `@okta/auth-foundation`, and a change affects all of it.
+
 ## Custom JWKS URI
 
 Custom JWKS URI can be provided. It's useful when JWKS URI cannot be based on Issuer URI:
@@ -230,25 +226,92 @@ Custom JWKS URI can be provided. It's useful when JWKS URI cannot be based on Is
 ```javascript
 const verifier = new OktaJwtVerifier({
   issuer: 'https://{yourOktaDomain}',
-  clientId: '{clientId}',
   jwksUri: 'https://{yourOktaDomain}/oauth2/v1/keys'
 });
 ```
 
 ## Caching & Rate Limiting
 
-* By default, found keys are cached by key ID for one hour. This can be configured with the `cacheMaxAge` option for cache entries.
-* If a key ID is not found in the cache, the JWKs endpoint will be requested. To prevent a DoS if many not-found keys are requested, a rate limit of 10 JWKs requests per minute is enforced. This is configurable with the `jwksRequestsPerMinute` option.
+Signing keys are fetched, cached and rate limited by [`jwks-rsa`](https://github.com/auth0/node-jwks-rsa). Create one verifier instance and reuse it, rather than creating one per request.
 
-Here is a configuration example that shows the default values:
+* Keys are cached in memory, per verifier instance and by key ID, for one hour by default (`jwksCacheOptions.maxAge`).
+* If a key ID is not in the cache, the JWKS endpoint is requested. To prevent a DoS when many unknown key IDs are sent, a limit of 10 requests per minute is enforced (`jwksCacheOptions.requestsPerMinute`). When it is exceeded, verification fails with an error named `JwksRateLimitError`. Cached keys are not affected.
+* A key ID that is not in the JWKS fails with an error named `SigningKeyNotFoundError`.
 
 ```javascript
-// All values are default files
+// All values are the defaults
 const oktaJwtVerifier = new OktaJwtVerifier({
   issuer: 'https://{yourOktaDomain}/oauth2/default',
-  clientId: '{clientId}',
-  cacheMaxAge: 60 * 60 * 1000, // 1 hour
-  jwksRequestsPerMinute: 10
+  jwksCacheOptions: {
+    maxAge: 60 * 60 * 1000, // 1 hour
+    requestsPerMinute: 10
+  }
+});
+```
+
+### Serving stale keys during an outage
+
+By default, when a cached key has expired and the JWKS endpoint is unreachable, verification fails. To keep serving the last known key for a while longer, set `maxAgeFallback` (ms). Use `onStaleFallback` to log or emit a metric whenever this happens:
+
+```javascript
+const oktaJwtVerifier = new OktaJwtVerifier({
+  issuer: 'https://{yourOktaDomain}/oauth2/default',
+  jwksCacheOptions: {
+    maxAgeFallback: 10 * 60 * 1000,
+    onStaleFallback: (err, kid) => console.warn(`JWKS unavailable, serving stale key ${kid}`, err)
+  }
+});
+```
+
+This trades security for availability: if a key is revoked at the same time the endpoint goes down, it stays trusted for up to `maxAgeFallback`. Set it to your expected endpoint recovery time.
+
+## HTTP configuration
+
+JWKS requests use the global `fetch`. Two options customize how requests are made:
+
+* `fetchImpl` - a custom `fetch` implementation (logging wrappers, test doubles, etc.)
+* `dispatcher` - an [undici `Dispatcher`](https://undici.nodejs.org/#/docs/api/Dispatcher) for proxies, custom TLS, or connection pooling. It is passed to `fetch` as `fetch(url, { dispatcher })`. If `fetchImpl` is also set, it is called as `fetchImpl(url, { dispatcher })` and is responsible for honoring the `dispatcher`.
+
+`dispatcher` requires the `undici` package, which is an optional peer dependency (`npm install undici`). Node's built-in `fetch` bundles its own copy of undici, so use an `undici` major version compatible with your Node.js version.
+
+```javascript
+import { ProxyAgent } from 'undici';
+
+const verifier = new OktaJwtVerifier({
+  issuer: 'https://{yourOktaDomain}/oauth2/default',
+  dispatcher: new ProxyAgent('http://my-proxy:8080')
+});
+```
+
+```javascript
+import { Agent } from 'undici';
+
+const verifier = new OktaJwtVerifier({
+  issuer: 'https://{yourOktaDomain}/oauth2/default',
+  dispatcher: new Agent({ connect: { ca: myCustomCa } })
+});
+```
+
+```javascript
+const verifier = new OktaJwtVerifier({
+  issuer: 'https://{yourOktaDomain}/oauth2/default',
+  fetchImpl: (url, init) => {
+    console.log('fetching', url);
+    return fetch(url, init);
+  }
+});
+```
+
+### Loading keys yourself
+
+`getKeysInterceptor` supplies keys without a network request, for example from a local file. It is used when it returns a key matching the token's key ID. Otherwise (it returns no keys, or none matches), the JWKS endpoint is requested as usual.
+
+```javascript
+import { readFile } from 'node:fs/promises';
+
+const verifier = new OktaJwtVerifier({
+  issuer: 'https://{yourOktaDomain}/oauth2/default',
+  getKeysInterceptor: async () => JSON.parse(await readFile('./jwks.json', 'utf8')).keys
 });
 ```
 
