@@ -11,6 +11,7 @@ package-lock.json
 dist
 junit.xml
 testenv
+.designs
 
 # Ignore TCK-related files in all folders
 okta-oidc-tck*

@@ -107,27 +107,3 @@ export function verifyIssuer (expected: string, issuer: unknown): void {
     throw new Error(`issuer ${issuer} does not match expected issuer: ${expected}`);
   }
 }
-
-export function verifyClientId (expected: string | undefined, aud: unknown): void {
-  if (!expected) {
-    throw new Error('expected client id is required');
-  }
-
-  assertClientId(expected);
-
-  if (aud !== expected) {
-    throw new Error(`audience claim ${aud} does not match expected client id: ${expected}`);
-  }
-}
-
-export function verifyNonce (expected: string | undefined, nonce: unknown): void {
-  if (nonce && !expected) {
-    throw new Error('expected nonce is required');
-  }
-  if (!nonce && expected) {
-    throw new Error(`nonce claim is missing but expected: ${expected}`);
-  }
-  if (nonce && expected && nonce !== expected) {
-    throw new Error(`nonce claim ${nonce} does not match expected nonce: ${expected}`);
-  }
-}

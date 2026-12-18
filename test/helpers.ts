@@ -10,7 +10,11 @@
  * See the License for the specific language governing permissions and limitations under the License.
  */
 
+import { Platform, JWT } from '@okta/auth-foundation';
 import OktaJwtVerifier, { type VerifierOptions } from '../src/index.ts';
+
+/** Current time in epoch seconds, from the same clock the library uses (Platform.TimeCoordinator). */
+export const nowSeconds = (): number => Platform.TimeCoordinator.now().value;
 
 export const ISSUER = 'https://foo.okta.com/oauth2/default';
 export const KID = 'test-kid';
@@ -39,21 +43,31 @@ export async function createToken (
   header: Record<string, unknown> = {},
   key: TestKey = defaultKey
 ): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const head = b64u(JSON.stringify({ alg: 'RS256', kid: KID, ...header }));
-  const body = b64u(JSON.stringify({ iat: now, exp: now + 3600, ...claims }));
-  const signature = await crypto.subtle.sign(ALG, key.privateKey, Buffer.from(`${head}.${body}`));
-  return `${head}.${body}.${b64u(signature)}`;
+  const now = nowSeconds();
+  return await JWT.write(
+    { alg: 'RS256', kid: KID, ...header },
+    { iat: now, exp: now + 3600, ...claims },
+    key.privateKey
+  );
 }
 
 export const jwksResponse = (...keys: TestKey[]) =>
   new Response(JSON.stringify({ keys: keys.map(k => k.jwk) }), { status: 200 });
 
-/** Creates a verifier whose keys are supplied by `getKeysInterceptor` (no network). */
+/** A `fetch` that fails the test if the library unexpectedly requests the network. */
+export const noNetwork: typeof fetch = async (input) => {
+  throw new Error(`unexpected network request: ${String(input)}`);
+};
+
+/**
+ * Creates a verifier whose keys are supplied by `getKeysInterceptor` (no network). A `kid` the interceptor does not
+ * have falls through to `fetchImpl`, which by default throws.
+ */
 export function createVerifier (options: Partial<VerifierOptions> = {}): OktaJwtVerifier {
   return new OktaJwtVerifier({
     issuer: ISSUER,
-    getKeysInterceptor: async () => [defaultKey.jwk],
+    getKeysInterceptor: async () => [defaultKey.jwk as any],
+    fetchImpl: noNetwork,
     ...options
   });
 }

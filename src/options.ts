@@ -11,21 +11,47 @@
  */
 
 import type { Dispatcher } from 'undici';
+import type { JSONWebKey, SigningKey } from 'jwks-rsa';
 import { ConfigurationValidationError } from './errors.ts';
 
 const findDomainURL = 'https://bit.ly/finding-okta-domain';
 
+export interface JwksCacheOptions {
+  /** How long (ms) a signing key is cached. Default: 3600000 (1 hour). */
+  maxAge?: number;
+  /**
+   * Max number of JWKS requests per minute. Applies to cache misses (e.g. an unknown `kid`); when exceeded,
+   * verification fails with a `JwksRateLimitError`. Default: 10.
+   */
+  requestsPerMinute?: number;
+  /**
+   * Extra time (ms) a cached key may still be served after `maxAge` when the JWKS endpoint is unreachable.
+   * Not set by default. This trades security for availability: a revoked key stays trusted for this long
+   * if the endpoint goes down at the same time.
+   */
+  maxAgeFallback?: number;
+  /** Called when a stale key was served because of `maxAgeFallback`, e.g. to emit a metric or log a warning. */
+  onStaleFallback?: (err: Error, kid: string | null | undefined, staleKey: SigningKey) => void;
+}
+
 export interface VerifierOptions {
   issuer: string;
+  /** Only used to check for the `{clientId}` placeholder */
   clientId?: string;
+  /** Claims to assert on verified tokens, e.g. `{ cid: '{clientId}', 'groups.includes': ['Everyone'] }` */
   assertClaims?: Record<string, unknown>;
   jwksUri?: string;
   /** Custom `fetch` implementation used for JWKS requests. Defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
   /** `undici` Dispatcher (proxy, custom TLS, pooling). Passed to fetch as `{ dispatcher }`. */
   dispatcher?: Dispatcher;
-  /** Overrides fetching of the JWKS document, e.g. to load keys from a local file. */
-  getKeysInterceptor?: () => Promise<unknown[]>;
+  /** Tunes caching and rate limiting of JWKS requests. */
+  jwksCacheOptions?: JwksCacheOptions;
+  /**
+   * Supplies keys without a network request, e.g. from a local file. Used when it returns a key matching the
+   * token's `kid`; otherwise the JWKS endpoint is requested.
+   */
+  getKeysInterceptor?: () => Promise<JSONWebKey[]>;
   testing?: {
     disableHttpsCheck?: boolean;
   };
@@ -64,8 +90,8 @@ export const assertIssuer = (issuer: string | undefined, testing: VerifierOption
 const REMOVED_OPTIONS: Record<string, string> = {
   requestAgent: 'use `dispatcher` (an undici Dispatcher, e.g. ProxyAgent) or `fetchImpl` instead',
   requestAgentOptions: 'use `dispatcher` (an undici Dispatcher, e.g. ProxyAgent) or `fetchImpl` instead',
-  cacheMaxAge: 'JWKS caching is now handled internally and is not configurable',
-  jwksRequestsPerMinute: 'JWKS rate limiting has been removed',
+  cacheMaxAge: 'use `jwksCacheOptions.maxAge` instead',
+  jwksRequestsPerMinute: 'use `jwksCacheOptions.requestsPerMinute` instead',
 };
 
 /** Throws a migration error for v4 options that no longer exist. */
@@ -76,5 +102,27 @@ export const assertNoRemovedOptions = (options: object): void => {
         `The \`${name}\` option was removed in v5: ${hint}. See UPGRADING.md.`
       );
     }
+  }
+};
+
+/** `jwksCacheOptions` must be an object; its numbers positive and finite, and `onStaleFallback` a function. */
+export const assertJwksCacheOptions = (jwksCacheOptions?: JwksCacheOptions): void => {
+  if (jwksCacheOptions === undefined) {
+    return;
+  }
+  if (jwksCacheOptions === null || typeof jwksCacheOptions !== 'object' || Array.isArray(jwksCacheOptions)) {
+    throw new ConfigurationValidationError('`jwksCacheOptions` must be an object');
+  }
+  for (const name of ['maxAge', 'requestsPerMinute', 'maxAgeFallback'] as const) {
+    const value = jwksCacheOptions[name];
+    if (value !== undefined && !(typeof value === 'number' && Number.isFinite(value) && value > 0)) {
+      throw new ConfigurationValidationError(
+        `\`jwksCacheOptions.${name}\` must be a positive number. Current value: ${value}`
+      );
+    }
+  }
+  const { onStaleFallback } = jwksCacheOptions;
+  if (onStaleFallback !== undefined && typeof onStaleFallback !== 'function') {
+    throw new ConfigurationValidationError('`jwksCacheOptions.onStaleFallback` must be a function');
   }
 };

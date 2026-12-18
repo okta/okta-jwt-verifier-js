@@ -57,6 +57,15 @@ describe('jwt-verifier configuration validation', () => {
       }
     );
 
+    it('points cacheMaxAge users to jwksCacheOptions.maxAge', () => {
+      expect(create({ issuer: 'https://foo', cacheMaxAge: 1000 })).toThrow(/jwksCacheOptions\.maxAge/);
+    });
+
+    it('points jwksRequestsPerMinute users to jwksCacheOptions.requestsPerMinute', () => {
+      expect(create({ issuer: 'https://foo', jwksRequestsPerMinute: 5 }))
+        .toThrow(/jwksCacheOptions\.requestsPerMinute/);
+    });
+
     it('points requestAgent users to dispatcher', () => {
       expect(create({ issuer: 'https://foo', requestAgent: {} })).toThrow(/dispatcher/);
     });
@@ -74,6 +83,30 @@ describe('jwt-verifier configuration validation', () => {
     it('should return custom jwks uri when specified', () => {
       const jwksUri = 'http://custom-jwks-uri/keys';
       expect(new OktaJwtVerifier({ issuer: 'https://foo', jwksUri }).jwksUri).toEqual(jwksUri);
+    });
+  });
+
+  describe('jwksCacheOptions', () => {
+    it('accepts valid values', () => {
+      expect(create({
+        issuer: 'https://foo',
+        jwksCacheOptions: { maxAge: 5000, requestsPerMinute: 2, maxAgeFallback: 1000, onStaleFallback: () => {} }
+      })).not.toThrow();
+      expect(create({ issuer: 'https://foo', jwksCacheOptions: {} })).not.toThrow();
+    });
+
+    it.each([
+      ['maxAge', 0], ['maxAge', -1], ['maxAge', NaN], ['maxAge', Infinity], ['maxAge', '1000'],
+      ['requestsPerMinute', 0], ['requestsPerMinute', -5], ['requestsPerMinute', NaN], ['requestsPerMinute', '10'],
+      ['maxAgeFallback', 0], ['maxAgeFallback', -1], ['maxAgeFallback', '1000'],
+      ['onStaleFallback', 'nope'], ['onStaleFallback', {}],
+    ])('rejects %s = %p', (field, value) => {
+      expect(create({ issuer: 'https://foo', jwksCacheOptions: { [field]: value } }))
+        .toThrow(ConfigurationValidationError);
+    });
+
+    it.each([null, 'nope', 5, []])('rejects a non-object jwksCacheOptions (%p)', (jwksCacheOptions) => {
+      expect(create({ issuer: 'https://foo', jwksCacheOptions })).toThrow(/must be an object/);
     });
   });
 

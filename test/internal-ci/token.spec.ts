@@ -11,6 +11,7 @@
  */
 
 import { jest } from '@jest/globals';
+import { Platform } from '@okta/auth-foundation';
 import OktaJwtVerifier from '../../src/index.ts';
 import { constants, getAccessToken, getIdToken, getKeySet, createForgedToken, type TokenParams } from '../live.ts';
 
@@ -56,11 +57,14 @@ describe('Access token test with api call', () => {
   it('should fail if the token is expired (exp)', async () => {
     const accessToken = await getAccessToken(tokenParams);
     const jwt = await verifier.verifyAccessToken(accessToken, expectedAud);
-    const spy = jest.spyOn(Date, 'now').mockReturnValue(((jwt.claims.exp as number) + 1) * 1000);
+    // move the library's clock (not Date) to just past `exp`
+    const { TimeCoordinator } = Platform;
+    const originalSkew = TimeCoordinator.clockSkew;
+    TimeCoordinator.clockSkew = originalSkew + (jwt.claims.exp as number) + 1 - TimeCoordinator.now().value;
     try {
       await expect(verifier.verifyAccessToken(accessToken, expectedAud)).rejects.toThrow(/expired/i);
     } finally {
-      spy.mockRestore();
+      TimeCoordinator.clockSkew = originalSkew;
     }
   }, LONG_TIMEOUT);
 

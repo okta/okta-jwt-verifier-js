@@ -10,8 +10,9 @@
  * See the License for the specific language governing permissions and limitations under the License.
  */
 
-import { JWT } from '@okta/auth-foundation';
-import { createToken, createVerifier, otherKey, ISSUER } from '../helpers.ts';
+import { JWT, Platform as AuthFoundationPlatform } from '@okta/auth-foundation';
+import { Platform } from '../../src/index.ts';
+import { nowSeconds, createToken, createVerifier, jwksResponse, defaultKey, otherKey, ISSUER } from '../helpers.ts';
 
 const AUD = 'http://myapp.com/';
 const claims = { aud: AUD, iss: ISSUER };
@@ -52,31 +53,80 @@ describe('Jwt Verifier - Verify Access Token', () => {
 
     it('fails if the kid is not in the key set', async () => {
       const token = await createToken(claims, { kid: 'unknown' });
-      await rejects(createVerifier().verifyAccessToken(token, AUD), 'No public key found');
+      // the interceptor has no such kid, so the endpoint is consulted and does not have it either
+      const fetchImpl = async () => jwksResponse(defaultKey);
+      await expect(createVerifier({ fetchImpl }).verifyAccessToken(token, AUD))
+        .rejects.toThrow("Unable to find a signing key that matches 'unknown'");
     });
 
     it('fails if the token is expired', async () => {
-      const now = Math.floor(Date.now() / 1000);
+      const now = nowSeconds();
       const token = await createToken({ ...claims, iat: now - 3600, exp: now - 10 });
       await rejects(createVerifier().verifyAccessToken(token, AUD), 'Jwt is expired');
     });
 
     it('fails if the token is not yet active', async () => {
-      const token = await createToken({ ...claims, nbf: Math.floor(Date.now() / 1000) + 600 });
+      const token = await createToken({ ...claims, nbf: nowSeconds() + 600 });
       await expect(createVerifier().verifyAccessToken(token, AUD)).rejects.toThrow(/nbf/);
     });
 
     it('passes if nbf is in the past', async () => {
-      const token = await createToken({ ...claims, nbf: Math.floor(Date.now() / 1000) - 600 });
+      const token = await createToken({ ...claims, nbf: nowSeconds() - 600 });
       await createVerifier().verifyAccessToken(token, AUD);
     });
 
-    // KNOWN ISSUE in @okta/auth-foundation 0.9.0: the JWT constructor throws unless now > nbf + clockTolerance,
-    // so a token that becomes valid "now" cannot be parsed. Remove \`.failing\` once fixed upstream.
-    it.failing('passes if nbf is just now (nbf === iat)', async () => {
-      const now = Math.floor(Date.now() / 1000);
+    // regression: @okta/auth-foundation < 0.11.0 threw for a token that becomes valid "now"
+    it('passes if nbf is just now (nbf === iat)', async () => {
+      const now = nowSeconds();
       const token = await createToken({ ...claims, iat: now, nbf: now });
       await createVerifier().verifyAccessToken(token, AUD);
+    });
+
+    describe('uses Platform.TimeCoordinator for all time math', () => {
+      it('exports the same Platform as @okta/auth-foundation', () => {
+        expect(Platform).toBe(AuthFoundationPlatform);
+      });
+
+      const { TimeCoordinator } = Platform;
+      let skew: number;
+      let tolerance: number;
+      beforeEach(() => { skew = TimeCoordinator.clockSkew; tolerance = TimeCoordinator.clockTolerance; });
+      afterEach(() => { TimeCoordinator.clockSkew = skew; TimeCoordinator.clockTolerance = tolerance; });
+
+      it('clockSkew moves the clock: a token that expired by the system clock is valid for a clock set back', async () => {
+        const now = nowSeconds();
+        const token = await createToken({ ...claims, iat: now - 3600, exp: now - 10 });
+        await rejects(createVerifier().verifyAccessToken(token, AUD), 'Jwt is expired');
+        TimeCoordinator.clockSkew = -60;
+        await createVerifier().verifyAccessToken(token, AUD);
+      });
+
+      it('clockSkew moves the clock forward: a valid token is expired', async () => {
+        const token = await createToken({ ...claims, exp: nowSeconds() + 100 });
+        TimeCoordinator.clockSkew = 200;
+        await rejects(createVerifier().verifyAccessToken(token, AUD), 'Jwt is expired');
+      });
+
+      it('clockTolerance allows a token that expired within the tolerance', async () => {
+        const now = nowSeconds();
+        const token = await createToken({ ...claims, iat: now - 3600, exp: now - 10 });
+        TimeCoordinator.clockTolerance = 30;
+        await createVerifier().verifyAccessToken(token, AUD);
+      });
+
+      it('clockTolerance does not allow a token that expired beyond the tolerance', async () => {
+        const now = nowSeconds();
+        const token = await createToken({ ...claims, iat: now - 3600, exp: now - 100 });
+        TimeCoordinator.clockTolerance = 30;
+        await rejects(createVerifier().verifyAccessToken(token, AUD), 'Jwt is expired');
+      });
+
+      it('clockTolerance allows an nbf slightly in the future', async () => {
+        const token = await createToken({ ...claims, nbf: nowSeconds() + 20 });
+        await expect(createVerifier().verifyAccessToken(token, AUD)).rejects.toThrow();
+        TimeCoordinator.clockTolerance = 30;
+        await createVerifier().verifyAccessToken(token, AUD);
+      });
     });
 
     it('fails for a malformed token', async () => {

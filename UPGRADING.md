@@ -2,9 +2,9 @@
 
 ## Upgrading to the 5.x series
 
-v5 replaces `njwt` and `jwks-rsa` with `@okta/auth-foundation` and the platform `fetch`.
+v5 replaces `njwt` with `@okta/auth-foundation` (token parsing and signature verification with WebCrypto) and makes JWKS requests with the platform `fetch`. `jwks-rsa` is still used for fetching, caching and rate limiting keys.
 
-### Node.js 22 or newer is required
+### Node.js 22.12 or newer is required
 
 ### `requestAgent` and `requestAgentOptions` are removed
 
@@ -21,26 +21,59 @@ const verifier = new OktaJwtVerifier({ issuer, dispatcher: new ProxyAgent('http:
 
 To supply your own `fetch` (test doubles, logging, non-undici proxies), use `fetchImpl`. See the README for details.
 
-### `cacheMaxAge` and `jwksRequestsPerMinute` are removed
+### `cacheMaxAge` and `jwksRequestsPerMinute` moved to `jwksCacheOptions`
 
-Passing either option throws a `ConfigurationValidationError`. Keys are cached for one hour, and refreshed (at most every 30 seconds) when a `kid` is not found. There is no per-minute rate limit.
+Passing either v4 option throws a `ConfigurationValidationError` that names its replacement. Caching and rate limiting behave as they did in v4:
+
+```javascript
+// v4
+new OktaJwtVerifier({ issuer, cacheMaxAge: 60 * 60 * 1000, jwksRequestsPerMinute: 10 });
+
+// v5
+new OktaJwtVerifier({ issuer, jwksCacheOptions: { maxAge: 60 * 60 * 1000, requestsPerMinute: 10 } });
+```
+
+`jwksCacheOptions` also accepts `maxAgeFallback` and `onStaleFallback`, which let a cached key be served for a while longer when the JWKS endpoint is down. See the README.
+
+`getKeysInterceptor` is unchanged: it is used when it returns a key matching the token's `kid`, and otherwise the JWKS endpoint is requested.
 
 ### The returned `jwt` is an `@okta/auth-foundation` `JWT`
 
 `verifyAccessToken` and `verifyIdToken` now resolve with a `JWT` instance (also exported from this package). Changes from v4:
 
 * `jwt.claims`, `jwt.header` and `jwt.toString()` still work.
-* `jwt.isExpired()` and `jwt.isNotBefore()` (functions) are removed. Signature, `exp` and `nbf` are verified before the token is returned, so a resolved `jwt` is already unexpired. **Do not rely on the `jwt.isExpired` getter in `@okta/auth-foundation` 0.9.0**, it returns the inverted value.
+* `jwt.isExpired()` and `jwt.isNotBefore()` (functions) are removed. Signature, `exp` and `nbf` are verified before the token is returned, so a resolved `jwt` is already unexpired. `jwt.isExpired` and `jwt.isValid` are now getters (correct from `@okta/auth-foundation` 0.11.0).
 * `jwt.rawValue`, `jwt.audience`, `jwt.issuer`, `jwt.subject`, `jwt.expirationTime`, etc. are new getters.
-* Some error messages changed (for example missing or unknown `kid`: `No KID specified` / `No public key found`).
+* Some error messages changed (for example a missing `kid`: `No KID specified`, and an unknown `kid`: `SigningKeyNotFoundError`).
+* `JwksRateLimitError` and `SigningKeyNotFoundError` come from `jwks-rsa`. Match them by `err.name`.
 
-### `verifyIdToken` applies OIDC ID token validation
+### `verifyIdToken` uses `DefaultIDTokenValidator`
 
-In addition to the v4 checks, ID tokens are validated with the `@okta/auth-foundation` `DefaultIDTokenValidator`: issuer, audience, HTTPS issuer, expiration, `iat` within a 5 minute grace interval, and nonce. ID tokens must not be used to authorize requests to a resource server; use `verifyAccessToken`.
+ID tokens are validated by `@okta/auth-foundation`'s `DefaultIDTokenValidator` (issuer, audience, HTTPS issuer, expiration, `iat` within a 5 minute window, nonce) after the signature is verified. It can be replaced with `OktaJwtVerifier.IDTokenValidator = myValidator`. Differences from v4:
 
-### Module formats
+* The nonce is only checked when you pass `expectedNonce`. v4 threw `expected nonce is required` if the token had a `nonce` and none was passed. **Always pass the nonce you sent in the authorization request.**
+* `expectedClientId` is compared to `aud`. A missing or wrong one fails with `invalid audience (aud) claim`.
+* The `iat` claim must be within 5 minutes of now, and the `aud` claim must be a string equal to the client id.
+* Error messages differ (for example `nonce mismatch`).
 
-The package ships both ESM and CommonJS (`require`) builds. TypeScript types are generated from the source.
+### Clock skew and tolerance
+
+`exp` and `nbf` are checked with `Platform.TimeCoordinator` from `@okta/auth-foundation`, re-exported here as `Platform`. As in v4 there is no tolerance by default. Set `Platform.TimeCoordinator.clockTolerance` (seconds) to allow for clock differences. See the README.
+
+### The package is ESM-only
+
+v5 ships only an ES module build. TypeScript types are generated from the source.
+
+```javascript
+// v4
+const OktaJwtVerifier = require('@okta/jwt-verifier');
+
+// v5, ESM
+import OktaJwtVerifier from '@okta/jwt-verifier';
+
+// v5, CommonJS: Node.js 22.12+ can require() an ES module. The class is the `default` export.
+const { default: OktaJwtVerifier } = require('@okta/jwt-verifier');
+```
 
 ## Upgrading to the 1.x series
 
