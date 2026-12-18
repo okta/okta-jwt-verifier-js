@@ -51,7 +51,7 @@ describe('Access token test with api call', () => {
   it('should fail if the kid cannot be found', async () => {
     const jwt = await verifier.verifyAccessToken(await getAccessToken(tokenParams), expectedAud);
     const token = await createForgedToken(jwt.claims, { kid: 'foo' });
-    await expect(verifier.verifyAccessToken(token, expectedAud)).rejects.toThrow('No public key found');
+    await expect(verifier.verifyAccessToken(token, expectedAud)).rejects.toThrow(`Unable to find a signing key that matches 'foo'`);
   }, LONG_TIMEOUT);
 
   it('should fail if the token is expired (exp)', async () => {
